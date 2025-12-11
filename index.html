@@ -1,0 +1,519 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>リアルタイム文字起こし（5人ラベル＋実話者分離・要約なし）</title>
+  <style>
+    :root { --bg:#0b1020; --fg:#e9eef7; --muted:#9fb0c3; --card:#121935; --accent:#69b1ff; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: system-ui, -apple-system, Segoe UI, Roboto, 'Hiragino Kaku Gothic ProN', Meiryo, sans-serif; background:var(--bg); color:var(--fg); }
+    header { padding:20px; background: linear-gradient(180deg, rgba(255,255,255,0.04), rgba(0,0,0,0)); border-bottom: 1px solid rgba(255,255,255,0.07); position: sticky; top:0; backdrop-filter: blur(6px); z-index: 10; }
+    h1 { margin:0 0 6px; font-size: 20px; }
+    .desc { margin:0; font-size: 12px; color:var(--muted); }
+    main { max-width: 980px; margin: 16px auto; padding: 16px; }
+    .panel { background: var(--card); border:1px solid rgba(255,255,255,0.08); border-radius: 16px; padding: 16px; box-shadow: 0 10px 30px rgba(0,0,0,0.25); margin-bottom: 16px; }
+    .controls { display:flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; }
+    button { padding: 10px 14px; border-radius: 12px; border:1px solid rgba(255,255,255,0.12); background:#18224a; color:var(--fg); cursor:pointer; font-weight:600; }
+    button:hover { background:#1b2756; }
+    button.primary { background: var(--accent); color:#001731; border-color: transparent; }
+    button.danger { background:#ff6b6b; color:#1a0000; border-color: transparent; }
+    select, input[type="checkbox"], input[type="text"], input[type="password"] { padding:10px; border-radius: 10px; border:1px solid rgba(255,255,255,0.12); background:#10162f; color:var(--fg); }
+    textarea { background:#10162f; color:var(--fg); border:1px solid rgba(255,255,255,0.12); border-radius:10px; padding:8px; }
+    .badgelive { display:inline-flex; align-items:center; gap:6px; padding:6px 10px; border-radius:999px; font-size:12px; background:#142040; border:1px solid rgba(255,255,255,0.12); }
+    .dot { width:8px; height:8px; border-radius:50%; background:#a3b2c7; animation: pulse 1.4s infinite; }
+    .dot.live { background:#00ffa3; box-shadow:0 0 0 0 rgba(0,255,163,.7); animation: ping 1.4s infinite; }
+    @keyframes ping { 0%{ box-shadow:0 0 0 0 rgba(0,255,163,.6) } 70%{ box-shadow:0 0 0 8px rgba(0,255,163,0) } 100%{ box-shadow:0 0 0 0 rgba(0,255,163,0) } }
+    @keyframes pulse { 0%,100%{ opacity:.6 } 50%{ opacity:1 } }
+
+    .transcript { display:grid; grid-template-columns: 110px 1fr; gap:12px; align-items:flex-start; padding:12px; border-radius:12px; background:#0d1430; border:1px dashed rgba(255,255,255,0.1); min-height: 120px; }
+    .ts { color: #8fb4ff; font-variant-numeric: tabular-nums; font-size:12px; }
+    .final { white-space: pre-wrap; line-height:1.7; }
+    .interim { color: #a9b6c9; opacity:.8; font-style: italic; white-space: pre-wrap; }
+
+    /* 話者タグ色（5人） */
+    .tag{ display:inline-block; padding:2px 6px; margin-right:6px; border-radius:6px; font-weight:700; background:#23325a; color:#dbe7ff; border:1px solid rgba(255,255,255,0.15);}    
+    .seg{ margin:4px 0; }
+    .spk-0 .tag{ background:#2a4b7c; }
+    .spk-1 .tag{ background:#5a2a7c; }
+    .spk-2 .tag{ background:#2d7c5a; }
+    .spk-3 .tag{ background:#7c5a2a; }
+    .spk-4 .tag{ background:#7c2a2a; }
+
+    .foot { margin-top: 10px; font-size: 12px; color: var(--muted); display:flex; gap:16px; flex-wrap:wrap; }
+    .kbd { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background:#0c1430; border:1px solid rgba(255,255,255,0.18); padding:2px 6px; border-radius:6px; }
+    .row { display:flex; align-items:center; gap:10px; flex-wrap: wrap; }
+    .spacer { flex:1; }
+    .log { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size:12px; white-space: pre-wrap; background:#0b1230; border:1px solid rgba(255,255,255,0.08); border-radius:12px; padding:12px; color:#98a7be; max-height: 220px; overflow:auto; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>リアルタイム文字起こし（5人ラベル＋実話者分離）</h1>
+    <p class="desc">Chrome / Edge 推奨。<strong>https または http://localhost</strong> で開いてください（file:// はマイク不可）。</p>
+  </header>
+
+  <main>
+    <section class="panel" id="sttPanel">
+      <div class="controls">
+        <button id="btnStart" class="primary">▶ 開始</button>
+        <button id="btnStop">⏸ 停止</button>
+        <button id="btnClear" class="danger">🗑 クリア</button>
+
+        <div class="row">
+          <label>言語:
+            <select id="lang">
+              <option value="ja-JP" selected>日本語 (ja-JP)</option>
+              <option value="en-US">English (en-US)</option>
+              <option value="zh-CN">中文 (zh-CN)</option>
+              <option value="ko-KR">한국어 (ko-KR)</option>
+              <option value="fr-FR">Français (fr-FR)</option>
+              <option value="de-DE">Deutsch (de-DE)</option>
+            </select>
+          </label>
+          <label class="badgelive"><span id="dot" class="dot"></span><span id="status">待機中</span></label>
+        </div>
+
+        <div class="spacer"></div>
+
+        <div class="row">
+          <label><input type="checkbox" id="chkContinuous" checked> 連続認識</label>
+          <label><input type="checkbox" id="chkInterim" checked> 途中結果（インタリム）</label>
+        </div>
+      </div>
+
+      <!-- 話者手動/疑似 -->
+      <div class="controls" style="margin-top:-6px">
+        <label>話者:
+          <select id="speakerSel" style="min-width:140px"></select>
+        </label>
+        <button id="btnAddSpk">＋追加</button>
+        <label><input type="checkbox" id="chkAutoToggle"> 疑似自動切替（長めポーズで順送り）</label>
+      </div>
+
+      <!-- 実話者分離（Falcon） -->
+      <div class="controls" style="margin-top:-4px">
+        <strong>話者分離</strong>
+        <label>モード:
+          <select id="diaMode">
+            <option value="off" selected>オフ（疑似のみ）</option>
+            <option value="falcon">Falcon（ブラウザ内）</option>
+          </select>
+        </label>
+        <label id="falconOpt" style="display:none">
+          Falcon AccessKey:
+          <input id="falconKey" type="password" placeholder="Picovoice AccessKey" style="width:220px">
+        </label>
+        <label id="falconModelBox" style="display:none">
+          モデルURL（publicPath）:
+          <input id="falconModelUrl" type="text" placeholder="/models/falcon_params.pv" style="width:260px">
+        </label>
+        <span style="color:var(--muted);font-size:12px">※ 空欄なら実話者分離は無効のまま</span>
+      </div>
+
+      <div class="transcript">
+        <div>
+          <div class="ts">開始時刻</div>
+          <div id="startedAt" class="ts">—</div>
+          <div class="ts" style="margin-top:12px">最終確定</div>
+          <div id="lastFinalAt" class="ts">—</div>
+        </div>
+        <div>
+          <div id="finalText" class="final"></div>
+          <div id="interimText" class="interim"></div>
+        </div>
+      </div>
+
+      <div class="foot">
+        <div>ショートカット：<span class="kbd">S</span>開始 / <span class="kbd">D</span>停止 / <span class="kbd">C</span>クリア / <span class="kbd">Ctrl</span>+<span class="kbd">S</span>保存 / 数字<span class="kbd">1〜5</span>話者切替</div>
+        <button id="btnSave">💾 テキスト保存</button>
+        <button id="btnCopy">📋 すべてコピー</button>
+      </div>
+
+      <!-- 自動整形＆ユーザー辞書 -->
+      <hr style="margin:14px 0;border:0;border-top:1px solid rgba(255,255,255,0.12)">
+      <div class="controls">
+        <label><input type="checkbox" id="chkAutoFix" checked> 自動整形（句読点・フィラー除去・辞書置換）</label>
+        <button id="btnFixNow">✨ いま整形</button>
+        <button id="btnDownloadFixed">💾 整形テキスト保存</button>
+      </div>
+      <div class="panel" style="background:#0f1734;border-style:dashed">
+        <div class="row" style="margin-bottom:6px">
+          <strong>ユーザー辞書（1行に1件／「誤=>正」または「誤<TAB>正」）</strong>
+          <button id="btnApplyDict" style="margin-left:auto">📚 適用</button>
+        </div>
+        <textarea id="dictBox" style="width:100%;min-height:90px" placeholder="例)\nﾃｽﾗ=>テスラ\nAIﾁｬｯﾄ=>AIチャット\nオプティマス ロボット=>オプティマス・ロボット"></textarea>
+      </div>
+
+      <details style="margin-top:12px">
+        <summary>ログ（イベント/エラー）</summary>
+        <div id="log" class="log"></div>
+      </details>
+    </section>
+  </main>
+
+  <!-- メインスクリプト -->
+  <script>
+    (() => {
+      // ===== ユーティリティ =====
+      const $ = (id) => document.getElementById(id);
+      const log = (msg) => { const el = $('log'); if(!el) return; el.textContent += `[${new Date().toLocaleTimeString()}] ${msg}\n`; el.scrollTop = el.scrollHeight; };
+      const fmtTime = (d) => d ? new Date(d).toLocaleString() : '—';
+      const setLive = (live) => { $('dot').classList.toggle('live', !!live); $('status').textContent = live ? '録音中' : '待機中'; };
+
+      // ===== Web Speech API =====
+      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      const supportsWebSpeech = !!SpeechRecognition;
+
+      let recog = null;
+      let recognizing = false;
+      let startedAt = null;
+      let finalBuffer = '';
+
+      // ===== 実話者分離（Falcon）用 =====
+      let falcon = null;
+      let audioCtx = null;
+      let scriptNode = null;
+      let downsampleRatio = 1;
+      let collecting = false;
+      let pcmBuffer = [];
+      let lastDiarSegments = [];
+
+      // ===== 5人 話者ラベル =====
+      const MAX_SPEAKERS = 5;
+      let speakers = ["話者1","話者2"];
+      let currentSpeakerIdx = 0;
+      let lastFinalTs = 0;
+      let exportLines = [];
+
+      function renderSpeakerOptions(){
+        const sel = $('speakerSel'); if(!sel) return;
+        sel.innerHTML = "";
+        speakers.forEach((n,i)=>{ const o=document.createElement('option'); o.value=i; o.textContent=n; sel.appendChild(o); });
+        sel.value = String(currentSpeakerIdx);
+      }
+      function addSpeaker(){
+        if (speakers.length >= MAX_SPEAKERS) { alert(`話者は最大${MAX_SPEAKERS}人までです。`); return; }
+        const n = prompt("話者名を入力", `話者${speakers.length+1}`);
+        if(!n) return; speakers.push(n); renderSpeakerOptions();
+      }
+      function setSpeaker(i){ if(i<0||i>=speakers.length) return; currentSpeakerIdx = i; renderSpeakerOptions(); }
+      function switchSpeakerRoundRobin(){
+        if (speakers.length <= 1) return;
+        currentSpeakerIdx = (currentSpeakerIdx + 1) % speakers.length;
+        renderSpeakerOptions();
+      }
+      function appendSegment(text){
+        const wrap = $('finalText');
+        const div = document.createElement('div');
+        div.className = `seg spk-${currentSpeakerIdx}`;
+        const tag = document.createElement('span');
+        tag.className = 'tag'; tag.textContent = speakers[currentSpeakerIdx];
+        div.appendChild(tag); div.appendChild(document.createTextNode(text));
+        wrap.appendChild(div);
+        exportLines.push(`[${speakers[currentSpeakerIdx]}] ${text}`);
+      }
+
+      // ===== 実話者分離 初期化（Falcon） =====
+      async function initFalconIfEnabled() {
+        const mode = $('diaMode')?.value || 'off';
+        falcon = null;
+        if (mode !== 'falcon') { log('Falcon: モードOFF'); return; }
+
+        const accessKey = $('falconKey')?.value.trim() || '';
+        const modelUrl  = $('falconModelUrl')?.value.trim() || '';
+        if (!accessKey || !modelUrl) {
+          log('Falcon: AccessKey または モデルURLが空です（無効化）');
+          return;
+        }
+        try {
+          const { FalconWorker } = await import('https://cdn.jsdelivr.net/npm/@picovoice/falcon-web/dist/esm/index.js');
+          const falconModel = { publicPath: modelUrl };
+          falcon = await FalconWorker.create(accessKey, falconModel);
+          const reqHz = falcon.sampleRate ?? 16000;
+          log(`Falcon 初期化成功 (sampleRate=${reqHz})`);
+        } catch (e) {
+          falcon = null;
+          log('Falcon 初期化失敗: ' + (e?.message || e));
+        }
+      }
+
+      // ===== マイクTap（Falconの要求サンプルレートに合わせる） =====
+      function startMicTap() {
+        if (!falcon) { log('Falcon 無効のため実話者分離は未実行'); return; }
+        if (audioCtx) return;
+
+        const reqHz = falcon.sampleRate ?? 16000;
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
+        downsampleRatio = Math.max(1, Math.round(audioCtx.sampleRate / reqHz));
+
+        navigator.mediaDevices.getUserMedia({ audio: true }).then(stream => {
+          const source = audioCtx.createMediaStreamSource(stream);
+          scriptNode = audioCtx.createScriptProcessor(4096, 1, 1);
+          scriptNode.onaudioprocess = (e) => {
+            if (!collecting) return;
+            const input = e.inputBuffer.getChannelData(0);
+            const step = downsampleRatio;
+            const len  = Math.floor(input.length / step);
+            const pcm16 = new Int16Array(len);
+            for (let i=0,j=0; j<len; i+=step, j++) {
+              let s = Math.max(-1, Math.min(1, input[i]));
+              pcm16[j] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+            }
+            pcmBuffer.push(pcm16);
+          };
+          source.connect(scriptNode);
+          scriptNode.connect(audioCtx.destination);
+          collecting = true;
+          log(`Falcon 音声収集開始（downsampleRatio=${downsampleRatio}）`);
+          scheduleFalconProcessing();
+        }).catch(err => log('マイク取得エラー: ' + err?.message));
+      }
+      function stopMicTap() {
+        collecting = false;
+        if (scriptNode) { try { scriptNode.disconnect(); } catch {} }
+        if (audioCtx) { try { audioCtx.close(); } catch {} }
+        audioCtx = null; scriptNode = null; pcmBuffer = [];
+        log('Falcon 音声収集停止');
+      }
+
+      // ===== 1秒ごとにFalconへ渡してセグメント更新 =====
+      function scheduleFalconProcessing() {
+        const loop = async () => {
+          if (!collecting) return;
+          try {
+            if (falcon && pcmBuffer.length) {
+              let total = 0; for (const a of pcmBuffer) total += a.length;
+              const merged = new Int16Array(total);
+              let off = 0; for (const a of pcmBuffer) { merged.set(a, off); off += a.length; }
+              pcmBuffer = [];
+
+              const { segments } = await falcon.process(merged);
+              lastDiarSegments = segments || [];
+              log(`Falcon segments: ${lastDiarSegments.length}`);
+            }
+          } catch (e) {
+            log('Falcon処理エラー: ' + (e?.message || e));
+          } finally {
+            setTimeout(loop, 1000);
+          }
+        };
+        loop();
+      }
+
+      // ===== ASR確定タイミングとの同期：直近1.2秒以内のセグメントを採用 =====
+      function pickSpeakerFromDiarization() {
+        if (!lastDiarSegments?.length) return null;
+        const now = performance.now()/1000;
+        const recent = [...lastDiarSegments].reverse().find(seg => (now - seg.endSec) <= 1.2);
+        if (recent && typeof recent.speakerTag === 'number') {
+          const idx = recent.speakerTag - 1;
+          return (idx >= 0 && idx < speakers.length) ? idx : null;
+        }
+        return null;
+      }
+
+      // ===== テキスト整形 =====
+      function normalizeJa(text){
+        try{ text = text.normalize('NFKC'); }catch(e){}
+        text = text.replace(/[\u3000\s]+/g,' ');
+        text = text.replace(/(?<=\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana})\s+(?=\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana})/gu, '');
+        text = text.replace(/(.)\1{2,}/g, '$1$1');
+        return text.trim();
+      }
+      function stripFillers(text){
+        const rx = /(えー|えっと|ええと|あー|あのー?|そのー?|まー|まあ|うーん|なんか|みたいな)(?=\s|$)/gu;
+        return text.replace(rx, '');
+      }
+      function parseUserDict(){
+        const raw = $('dictBox') ? $('dictBox').value : '';
+        const lines = raw.split(/\r?\n/);
+        const dict = [];
+        for(const line of lines){
+          const t = line.trim(); if(!t) continue;
+          let pair = t.includes('=>') ? t.split('=>') : t.split(/\t/);
+          if(pair.length>=2){
+            const from = pair[0].trim();
+            const to = pair.slice(1).join('=>').trim();
+            if(from) dict.push([from,to]);
+          }
+        }
+        return dict;
+      }
+      function applyUserDict(text){
+        const dict = parseUserDict();
+        for(const [from,to] of dict){
+          try{
+            const esc = from.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+            text = text.replace(new RegExp(esc,'g'), to);
+          }catch(e){}
+        }
+        return text;
+      }
+      function smartPunctuate(text){
+        text = text.replace(/(です|ます|でした|だ|である|でしょう|ですね)(?![。！？])/g,'$1。');
+        text = text.replace(/(しかし|そして|ただ|さらに|一方|まず|次に)(?=\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana})/gu,'$1、');
+        text = text.replace(/[、]{2,}/g,'、').replace(/[。]{2,}/g,'。');
+        text = text.replace(/\s+(?=。|、|！|？)/g,'');
+        return text;
+      }
+      function fixText(text){
+        let t = text;
+        t = normalizeJa(t);
+        t = stripFillers(t);
+        t = applyUserDict(t);
+        t = smartPunctuate(t);
+        return t.trim();
+      }
+
+      // ===== Web Speech 初期化 =====
+      function initRecognizer(){
+        if(!supportsWebSpeech){
+          alert('このブラウザは Web Speech API (音声認識) に未対応です。Chrome または Edge をご利用ください。');
+          return null;
+        }
+        const r = new SpeechRecognition();
+        r.lang = $('lang').value;
+        r.continuous = $('chkContinuous').checked;
+        r.interimResults = $('chkInterim').checked;
+        r.maxAlternatives = 1;
+        return r;
+      }
+
+      function wireRecognizer(r){
+        r.onstart = () => { recognizing = true; startedAt = Date.now(); $('startedAt').textContent = fmtTime(startedAt); setLive(true); log('onstart'); };
+        r.onend = () => {
+          recognizing = false; setLive(false); log('onend');
+          if($('chkContinuous').checked){
+            if(autoRestartAllowed){
+              setTimeout(() => { try { r.start(); } catch(e){ log('再開失敗: '+ e.message); } }, 200);
+            }
+          }
+        };
+        r.onerror = (e) => { log('onerror: ' + e.error); if(e.error==='not-allowed'){ log('ヒント: https / localhost、マイク許可を確認'); } };
+        r.onresult = (evt) => {
+          let interim = '';
+          for(let i = evt.resultIndex; i < evt.results.length; i++){
+            const res = evt.results[i];
+            if(res.isFinal){
+              const raw = res[0].transcript.trim();
+
+              // 実話者分離が動いていれば最優先で採用
+              let diarSpeaker = null;
+              try { diarSpeaker = pickSpeakerFromDiarization(); } catch {}
+              if(diarSpeaker !== null){
+                currentSpeakerIdx = diarSpeaker;
+                renderSpeakerOptions();
+              } else {
+                // 取れないときは疑似（ポーズで順送り）
+                const now = Date.now();
+                const gap = now - (lastFinalTs || now);
+                if($('chkAutoToggle')?.checked && gap > 1500){ switchSpeakerRoundRobin(); }
+                lastFinalTs = now;
+              }
+
+              const txt = ($('chkAutoFix')?.checked) ? fixText(raw) : raw;
+              if(txt){
+                appendSegment(txt);
+                finalBuffer += (finalBuffer ? '\n' : '') + `[${speakers[currentSpeakerIdx]}] ${txt}`;
+                $('lastFinalAt').textContent = fmtTime(Date.now());
+              }
+            } else {
+              interim += res[0].transcript;
+            }
+          }
+          $('interimText').textContent = interim;
+        };
+      }
+
+      // ===== コントロール =====
+      let autoRestartAllowed = true;
+
+      async function start(){
+        if(recognizing) return;
+
+        await initFalconIfEnabled();   // Falcon初期化
+        startMicTap();                 // Falcon有効時のみ内部で実行
+
+        recog = initRecognizer();
+        if(!recog) return;
+        wireRecognizer(recog);
+
+        try { autoRestartAllowed = true; recog.start(); }
+        catch(e){ log('start失敗: ' + e.message); }
+      }
+      function stop(){
+        autoRestartAllowed = false;
+        stopMicTap();
+        if(recog){ try { recog.stop(); } catch(e){ log('stop失敗: ' + e.message); } }
+      }
+      function clearAll(){
+        finalBuffer=''; $('finalText').textContent=''; $('interimText').textContent='';
+        $('lastFinalAt').textContent='—'; $('log').textContent='';
+      }
+      function saveTxt(){
+        const blob = new Blob([exportLines.join('\n')], {type:'text/plain;charset=utf-8'});
+        const a = document.createElement('a');
+        const dt = new Date();
+        a.href = URL.createObjectURL(blob);
+        a.download = `transcript_${dt.toLocaleDateString().replaceAll('/', '-')}_${dt.toLocaleTimeString().replaceAll(':','')}.txt`;
+        a.click(); URL.revokeObjectURL(a.href);
+      }
+      function copyAll(){
+        const txt = exportLines.join('\n');
+        navigator.clipboard.writeText(txt).then(() => log('コピーしました')).catch(err => log('コピー失敗: '+err));
+      }
+
+      // ===== イベント配線 =====
+      document.addEventListener('DOMContentLoaded', renderSpeakerOptions);
+      $('btnStart').addEventListener('click', start);
+      $('btnStop').addEventListener('click', stop);
+      $('btnClear').addEventListener('click', clearAll);
+      $('btnSave').addEventListener('click', saveTxt);
+      $('btnCopy').addEventListener('click', copyAll);
+
+      $('lang').addEventListener('change', () => { if(recognizing){ stop(); setTimeout(start, 150); } });
+      $('chkContinuous').addEventListener('change', () => { if(recognizing){ stop(); setTimeout(start, 150); } });
+      $('chkInterim').addEventListener('change', () => { if(recognizing){ stop(); setTimeout(start, 150); } });
+
+      $('btnFixNow').addEventListener('click', () => {
+        const el = $('finalText');
+        el.textContent = fixText(el.textContent);
+        exportLines = el.textContent.split('\n').map(line => line.startsWith('[') ? line : `[${speakers[currentSpeakerIdx]}] ${line}`);
+        log('整形を適用しました');
+      });
+      $('btnDownloadFixed').addEventListener('click', () => {
+        const blob = new Blob([fixText(exportLines.join('\n'))], {type:'text/plain;charset=utf-8'});
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'transcript_fixed.txt';
+        a.click(); URL.revokeObjectURL(a.href);
+      });
+      $('btnApplyDict').addEventListener('click', () => { log('ユーザー辞書を更新しました（以後の確定文に反映）'); });
+
+      $('speakerSel').addEventListener('change', (e)=>{ setSpeaker(parseInt(e.target.value,10)); });
+      $('btnAddSpk').addEventListener('click', addSpeaker);
+
+      // Falcon UI 切替
+      function updateFalconUI(){
+        const on = ($('diaMode')?.value === 'falcon');
+        $('falconOpt').style.display = on ? '' : 'none';
+        $('falconModelBox').style.display = on ? '' : 'none';
+      }
+      $('diaMode').addEventListener('change', updateFalconUI);
+      document.addEventListener('DOMContentLoaded', updateFalconUI);
+
+      // HTTPS / localhost 推奨
+      if(location.protocol !== 'https:' && location.hostname !== 'localhost'){
+        log('ヒント: https または localhost で開いてください（マイク/Falcon/CORSが安定）。');
+      }
+
+      if(!supportsWebSpeech){
+        setLive(false);
+        $('status').textContent = '未対応（Chrome/Edge推奨）';
+        log('このブラウザは Web Speech API に未対応です。');
+      }
+    })();
+  </script>
+</body>
+</html>
